@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title id="web-page-title">翰成企業考勤管理系統</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <!-- 引入 Leaflet 地圖套件 (免費開源) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700&display=swap');
+        body { font-family: 'Noto Sans TC', sans-serif; background-color: #f1f5f9; }
+        .clock-gradient { background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%); }
+        .admin-gradient { background: linear-gradient(135deg, #1e293b 0%, #334155 100%); }
+        .tab-active { border-bottom: 2px solid #4f46e5; color: #4f46e5; }
+        .animate-fade-in { animation: fadeIn 0.3s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        #map-picker { height: 300px; width: 100%; border-radius: 12px; margin-bottom: 1rem; border: 1px solid #e2e8f0; z-index: 10; }
+    </style>
+</head>
+<body class="min-h-screen">
+
+    <!-- 1. 初始入口 -->
+    <div id="view-login-choice" class="min-h-screen flex items-center justify-center p-4">
+        <div class="max-w-md w-full bg-white rounded-3xl shadow-2xl overflow-hidden animate-fade-in">
+            <div class="clock-gradient p-10 text-white text-center">
+                <h2 id="choice-title" class="text-3xl font-bold mb-2">翰成企業考勤</h2>
+                <div id="gate-time-status" class="text-sm opacity-80 font-mono">系統載入中...</div>
+            </div>
+            <div class="p-8 space-y-4">
+                <div id="location-status-badge" class="mb-4 p-3 rounded-xl text-center text-xs font-bold bg-amber-50 text-amber-600">
+                    請開啟 GPS 定位以使用系統
+                </div>
+                
+                <div id="employee-gate-container">
+                    <button id="btn-employee-gate" onclick="requestLocationAndEnter()" class="w-full py-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-lg transition flex items-center justify-center gap-3 disabled:bg-gray-300 disabled:cursor-not-allowed">
+                        員工入口 (需定位驗證)
+                    </button>
+                    <p id="lock-msg" class="hidden text-center text-red-500 text-xs mt-2 font-bold">🚫 目前為非打卡時段 (00:00-07:30 鎖定)</p>
+                </div>
+
+                <button onclick="showAdminAuth()" class="w-full py-4 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-bold shadow-lg transition">
+                    管理者入口
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 2. 管理者驗證 -->
+    <div id="view-admin-auth" class="hidden min-h-screen flex items-center justify-center p-4">
+        <div class="max-w-md w-full bg-white rounded-3xl shadow-2xl p-8 space-y-4 text-center animate-fade-in">
+            <h2 class="text-2xl font-bold text-slate-800">管理者驗證</h2>
+            <div class="space-y-3 text-left">
+                <label class="text-xs font-bold text-gray-400 px-1">帳號</label>
+                <input type="text" id="auth-username" class="w-full px-4 py-3 border rounded-xl outline-none focus:ring-2 focus:ring-slate-400">
+                <label class="text-xs font-bold text-gray-400 px-1">密碼</label>
+                <input type="password" id="auth-password" class="w-full px-4 py-3 border rounded-xl outline-none focus:ring-2 focus:ring-slate-400">
+            </div>
+            <button onclick="tryAdminLogin()" class="w-full py-4 bg-slate-800 text-white rounded-xl font-bold hover:bg-slate-900 transition">驗證登入</button>
+            <button onclick="backToChoice()" class="text-gray-400 text-sm hover:text-gray-600 transition">返回首頁</button>
+        </div>
+    </div>
+
+    <!-- 3. 主系統頁面 -->
+    <div id="view-system" class="hidden p-4 md:p-8 animate-fade-in">
+        <div class="max-w-6xl mx-auto">
+            <header class="mb-8 flex flex-col md:flex-row md:justify-between md:items-end gap-4">
+                <div>
+                    <h1 id="system-title" class="text-3xl font-bold text-gray-800 tracking-tight">翰成考勤</h1>
+                    <div class="flex items-center gap-2 mt-1">
+                        <span id="location-indicator" class="w-2 h-2 rounded-full bg-gray-300"></span>
+                        <p class="text-gray-500 text-sm">定位狀態：<span id="current-pos-text" class="italic text-gray-400">未獲取</span></p>
+                    </div>
+                </div>
+                <div class="flex gap-2">
+                    <button onclick="logout()" class="px-4 py-2 bg-white border border-gray-200 rounded-lg text-sm font-bold shadow-sm hover:bg-gray-50 text-gray-600 transition">切換身分</button>
+                    <button id="admin-export-btn" onclick="exportToExcel()" class="hidden px-4 py-2 bg-green-600 text-white rounded-lg text-sm font-bold shadow-sm hover:bg-green-700 transition">導出 Excel</button>
+                </div>
+            </header>
+
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                <!-- 左側：員工操作區 -->
+                <div id="panel-employee" class="lg:col-span-1 space-y-6">
+                    <div class="bg-white rounded-2xl shadow-lg overflow-hidden border border-gray-100">
+                        <div class="clock-gradient p-6 text-white text-center">
+                            <div class="text-4xl font-mono font-bold" id="big-clock">00:00:00</div>
+                            <p id="today-date" class="text-sm opacity-90 font-medium mt-1"></p>
+                        </div>
+                        <div class="flex border-b text-sm bg-gray-50">
+                            <button onclick="switchTab('punch')" id="tab-punch" class="flex-1 py-3 font-bold tab-active transition">今日打卡</button>
+                            <button onclick="switchTab('leave')" id="tab-leave" class="flex-1 py-3 font-bold text-gray-500 hover:bg-gray-100 transition">請假申請</button>
+                            <button onclick="switchTab('missed')" id="tab-missed" class="flex-1 py-3 font-bold text-gray-500 hover:bg-gray-100 transition">補打卡</button>
+                        </div>
+                        
+                        <!-- 頁簽1: 打卡 -->
+                        <div id="form-punch" class="p-6 space-y-4">
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1">員工姓名</label>
+                                <input type="text" id="punch-name" placeholder="輸入姓名" class="w-full px-4 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 transition-all">
+                            </div>
+                            <div class="grid grid-cols-2 gap-3">
+                                <button onclick="executePunch('in')" class="bg-indigo-600 text-white font-bold py-3 rounded-xl shadow-md active:scale-95 transition hover:bg-indigo-700">上班打卡</button>
+                                <button onclick="executePunch('out')" class="bg-slate-800 text-white font-bold py-3 rounded-xl shadow-md active:scale-95 transition hover:bg-slate-900">下班打卡</button>
+                            </div>
+                            <p class="text-[10px] text-center text-gray-400 italic">系統將自動驗證您的位置是否在允許範圍內</p>
+                        </div>
+
+                        <!-- 頁簽2: 請假申請 -->
+                        <div id="form-leave" class="p-6 space-y-4 hidden">
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1">員工姓名</label>
+                                <input type="text" id="leave-name" placeholder="輸入姓名" class="w-full px-4 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-indigo-500">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1">請假類別</label>
+                                <select id="leave-type" class="w-full px-4 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white">
+                                    <option value="事假">事假</option>
+                                    <option value="病假">病假</option>
+                                    <option value="特休">特休</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1">理由說明</label>
+                                <textarea id="leave-note" placeholder="請填寫理由..." class="w-full px-4 py-2 border rounded-lg h-20 outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+                            </div>
+                            <button onclick="submitRequest('leave')" class="w-full bg-purple-600 text-white font-bold py-3 rounded-xl shadow-md hover:bg-purple-700 transition">送出申請</button>
+                        </div>
+
+                        <!-- 頁簽3: 補打卡申請 -->
+                        <div id="form-missed" class="p-6 space-y-4 hidden">
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1">員工姓名</label>
+                                <input type="text" id="missed-name" placeholder="輸入姓名" class="w-full px-4 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-indigo-500">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1">補卡類型</label>
+                                <select id="missed-type" class="w-full px-4 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white">
+                                    <option value="in">補上班打卡</option>
+                                    <option value="out">補下班打卡</option>
+                                </select>
+                            </div>
+                            <div class="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label class="block text-xs font-bold text-gray-400 mb-1">補卡日期</label>
+                                    <input type="date" id="missed-date" class="w-full border p-2 rounded-lg text-sm bg-white outline-none">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-gray-400 mb-1">補卡時間</label>
+                                    <input type="time" id="missed-time" class="w-full border p-2 rounded-lg text-sm bg-white outline-none">
+                                </div>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1">補卡原因</label>
+                                <textarea id="missed-note" placeholder="原因說明..." class="w-full px-4 py-2 border rounded-lg h-16 outline-none focus:ring-2 focus:ring-indigo-500 text-sm"></textarea>
+                            </div>
+                            <button onclick="submitRequest('missed')" class="w-full bg-orange-500 text-white font-bold py-3 rounded-xl shadow-md hover:bg-orange-600 transition">送出補卡</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 右側：考勤表 & 審核區 -->
+                <div class="lg:col-span-2 space-y-6">
+                    <!-- 待審核 (管理員) -->
+                    <div id="panel-admin-review" class="hidden bg-white rounded-2xl shadow-xl border border-gray-200 overflow-hidden animate-fade-in">
+                        <div class="admin-gradient p-4 text-white font-bold flex justify-between items-center">
+                            <span>待審核清單 (請假/補卡)</span>
+                            <span id="pending-count" class="bg-red-500 px-3 py-1 rounded-full text-xs">0</span>
+                        </div>
+                        <div id="pending-list" class="divide-y max-h-60 overflow-y-auto bg-white">
+                            <!-- 待審核清單 -->
+                        </div>
+                    </div>
+
+                    <!-- 考勤表主體 -->
+                    <div class="bg-white rounded-2xl shadow-lg border border-gray-100 overflow-hidden">
+                        <div class="px-6 py-4 border-b bg-gray-50 flex justify-between items-center">
+                            <h3 class="font-bold text-gray-800">所有考勤紀錄</h3>
+                            <button id="admin-settings-btn" onclick="toggleSettings()" class="hidden text-xs bg-indigo-50 text-indigo-600 px-3 py-1.5 rounded-full font-bold hover:bg-indigo-100 transition">
+                                ⚙️ 系統與定位設置
+                            </button>
+                        </div>
+
+                        <!-- 系統設置區 -->
+                        <div id="settings-area" class="hidden p-6 border-b bg-slate-50 space-y-6 animate-fade-in">
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <div><label class="block text-xs font-bold text-gray-500 mb-1">系統標題</label><input type="text" id="new-title" class="w-full border p-2 rounded text-sm"></div>
+                                <div><label class="block text-xs font-bold text-gray-500 mb-1">管理員帳號</label><input type="text" id="new-user" class="w-full border p-2 rounded text-sm"></div>
+                                <div><label class="block text-xs font-bold text-gray-500 mb-1">管理員密碼</label><input type="password" id="new-pass" class="w-full border p-2 rounded text-sm"></div>
+                            </div>
+                            
+                            <div>
+                                <h4 class="font-bold text-sm text-slate-700 mb-2">📍 打卡地點管理 (點擊地圖選點)</h4>
+                                <div id="map-picker"></div>
+                                <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+                                    <div class="col-span-2 md:col-span-1"><input type="text" id="loc-name" placeholder="地點名稱" class="w-full border p-2 rounded text-sm"></div>
+                                    <div><input type="number" id="loc-lat" placeholder="緯度" class="w-full border p-2 rounded text-sm bg-gray-100" readonly></div>
+                                    <div><input type="number" id="loc-lng" placeholder="經度" class="w-full border p-2 rounded text-sm bg-gray-100" readonly></div>
+                                    <div><input type="number" id="loc-radius" placeholder="半徑(km)" class="w-full border p-2 rounded text-sm" step="0.1" value="0.5"></div>
+                                </div>
+                                <button onclick="addLocation()" class="w-full py-2 bg-emerald-600 text-white rounded text-sm font-bold mb-3">+ 新增打卡點</button>
+                                <div id="location-list" class="space-y-2"></div>
+                            </div>
+
+                            <button onclick="updateSettings()" class="w-full py-3 bg-slate-800 text-white rounded-xl font-bold hover:bg-slate-900 transition">更新所有設置</button>
+                        </div>
+
+                        <div class="overflow-x-auto no-scrollbar">
+                            <table class="w-full text-left">
+                                <thead class="bg-gray-50 text-xs text-gray-400">
+                                    <tr>
+                                        <th class="px-6 py-4">姓名 / 日期</th>
+                                        <th class="px-6 py-4">上班時間</th>
+                                        <th class="px-6 py-4">下班時間</th>
+                                        <th class="px-6 py-4">狀態 / 備註</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="attendance-body" class="divide-y text-sm text-slate-600"></tbody>
+                            </table>
+                        </div>
+                        <div id="empty-state" class="hidden p-20 text-center text-gray-300 italic">目前尚無考勤紀錄</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast 提示 -->
+    <div id="toast" class="fixed bottom-8 left-1/2 -translate-x-1/2 transform translate-y-32 opacity-0 transition-all duration-300 bg-gray-900 text-white px-6 py-3 rounded-2xl z-[999] shadow-2xl">
+        <span id="toast-message"></span>
+    </div>
+
+    <script>
+        // --- 核心數據 ---
+        const STORAGE_KEY = 'HC_ATTENDANCE_FINAL_V10';
+        let appData = {
+            config: { 
+                title: "翰成企業考勤管理系統", 
+                adminUser: "123", adminPass: "123",
+                locations: [{ name: "台北總部", lat: 25.0339, lng: 121.5644, radius: 0.5 }]
+            },
+            records: [], pending: []
+        };
+
+        let currentPos = null;
+        let map = null;
+        let pickerMarker = null;
+        let mapCircles = [];
+
+        // --- 1. 時間鎖定與時鐘 (00:00-07:30) ---
+        function monitorTime() {
+            const now = new Date();
+            const hour = now.getHours();
+            const min = now.getMinutes();
+            const totalMin = hour * 60 + min;
+
+            // 判斷是否為凌晨鎖定時間
+            const isLocked = totalMin >= 0 && totalMin < (7 * 60 + 30);
+            
+            const btn = document.getElementById('btn-employee-gate');
+            const lockMsg = document.getElementById('lock-msg');
+            const gateStatus = document.getElementById('gate-time-status');
+
+            if (isLocked) {
+                btn.disabled = true;
+                btn.innerText = "🔒 系統維護鎖定中";
+                lockMsg.classList.remove('hidden');
+                gateStatus.innerText = "🛑 非打卡時段 (僅限管理員)";
+                gateStatus.classList.add('text-red-300');
+            } else {
+                btn.disabled = false;
+                btn.innerText = "員工入口 (需定位驗證)";
+                lockMsg.classList.add('hidden');
+                gateStatus.innerText = "✅ 考勤系統開放中";
+                gateStatus.classList.remove('text-red-300');
+            }
+
+            // 更新時鐘
+            const timeStr = now.toLocaleTimeString('zh-TW', { hour12: false });
+            if(document.getElementById('current-time-display')) document.getElementById('current-time-display').innerText = timeStr;
+            if(document.getElementById('big-clock')) document.getElementById('big-clock').innerText = timeStr;
+            if(document.getElementById('today-date')) document.getElementById('today-date').innerText = now.toLocaleDateString('zh-TW');
+        }
+
+        // --- 2. 狀態與備註自動判定 (嚴格遵守規則) ---
+        function getStatusNotes(r) {
+            let notes = [];
+
+            // 上班判定：08:31(含)開始算遲到
+            if (r.in) {
+                const [h, m] = r.in.split(':').map(Number);
+                const inTotal = h * 60 + m;
+                if (inTotal > 8 * 60 + 30) {
+                    notes.push('<span class="text-red-500 font-bold">遲到</span>');
+                }
+            }
+
+            // 下班判定
+            if (r.out) {
+                const [h, m] = r.out.split(':').map(Number);
+                const outTotal = h * 60 + m;
+                
+                // 早退：16:59(含) 以前
+                if (outTotal < 17 * 60) {
+                    notes.push('<span class="text-orange-500 font-bold">早退</span>');
+                }
+                // 加班：17:00 之後
+                else if (outTotal >= 17 * 60) {
+                    notes.push('<span class="text-blue-500 font-bold">加班</span>');
+                }
+            }
+
+            // 若有手動備註(如請假/補卡)，則附加顯示
+            if (r.note) notes.push(`<span class="text-indigo-600 font-medium">(${r.note})</span>`);
+            
+            return notes.length > 0 ? notes.join(' / ') : '<span class="text-green-600 font-bold">正常</span>';
+        }
+
+        // --- 3. 定位驗證與地圖 ---
+        function initOSM() {
+            if (map) return;
+            const defaultLoc = appData.config.locations[0] || { lat: 25.0339, lng: 121.5644 };
+            map = L.map('map-picker').setView([defaultLoc.lat, defaultLoc.lng], 13);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+            
+            map.on('click', e => {
+                document.getElementById('loc-lat').value = e.latlng.lat.toFixed(6);
+                document.getElementById('loc-lng').value = e.latlng.lng.toFixed(6);
+                if (pickerMarker) pickerMarker.setLatLng(e.latlng);
+                else pickerMarker = L.marker(e.latlng).addTo(map);
+            });
+            refreshMapLayers();
+        }
+
+        function refreshMapLayers() {
+            if (!map) return;
+            mapCircles.forEach(c => map.removeLayer(c));
+            mapCircles = [];
+            appData.config.locations.forEach(loc => {
+                const c = L.circle([loc.lat, loc.lng], { color: '#4f46e5', radius: loc.radius * 1000 }).addTo(map);
+                c.bindPopup(loc.name);
+                mapCircles.push(c);
+            });
+        }
+
+        function calculateDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371; 
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1*Math.PI/180) * Math.cos(lat2*Math.PI/180) * Math.sin(dLon/2) * Math.sin(dLon/2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        }
+
+        function checkGeoFence() {
+            if (!currentPos) return false;
+            if (appData.config.locations.length === 0) return true; // 若管理員未設地點，則放行
+            return appData.config.locations.some(loc => calculateDistance(currentPos.lat, currentPos.lng, loc.lat, loc.lng) <= loc.radius);
+        }
+
+        function requestLocationAndEnter() {
+            if (!navigator.geolocation) return showToast("❌ 不支援定位功能");
+            document.getElementById('location-status-badge').innerText = "📍 正在獲取位置...";
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    currentPos = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+                    document.getElementById('location-indicator').className = "w-2 h-2 rounded-full bg-green-500";
+                    document.getElementById('current-pos-text').innerText = "定位成功";
+                    enterAs('employee');
+                },
+                () => {
+                    document.getElementById('location-status-badge').innerText = "🛑 必須開啟定位才可進入";
+                    showToast("❌ 定位失敗，請允許權限");
+                },
+                { enableHighAccuracy: true }
+            );
+        }
+
+        // --- 4. 數據儲存與渲染 ---
+        function loadPersistence() {
+            const saved = localStorage.getItem(STORAGE_KEY);
+            if (saved) appData = JSON.parse(saved);
+        }
+
+        function savePersistence() {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+        }
+
+        function renderAll() {
+            // 渲染考勤紀錄表
+            const tbody = document.getElementById('attendance-body');
+            const sorted = [...appData.records].sort((a,b) => b.date.localeCompare(a.date));
+            document.getElementById('empty-state').classList.toggle('hidden', sorted.length > 0);
+            
+            tbody.innerHTML = sorted.map(r => `
+                <tr class="hover:bg-indigo-50/40 transition">
+                    <td class="px-6 py-4"><b>${r.name}</b><br><small class="text-gray-400 font-mono">${r.date}</small></td>
+                    <td class="px-6 py-4 font-mono text-slate-700">${r.in || '--:--'}</td>
+                    <td class="px-6 py-4 font-mono text-slate-700">${r.out || '--:--'}</td>
+                    <td class="px-6 py-4">${getStatusNotes(r)}</td>
+                </tr>
+            `).join('');
+
+            // 渲染待審核清單 (管理者)
+            const plist = document.getElementById('pending-list');
+            document.getElementById('pending-count').innerText = appData.pending.length;
+            
+            if (appData.pending.length === 0) {
+                plist.innerHTML = '<div class="p-6 text-center text-gray-400 text-sm">目前無待審核事項</div>';
+            } else {
+                plist.innerHTML = appData.pending.map(p => `
+                    <div class="p-4 flex flex-col md:flex-row justify-between items-center bg-white hover:bg-slate-50 border-b">
+                        <div class="text-sm mb-2 md:mb-0">
+                            <b>${p.name}</b> <span class="bg-gray-100 text-gray-600 px-1 rounded text-xs ml-1">${p.type==='leave'?'請假':'補卡'}</span><br>
+                            <span class="text-xs text-gray-500">日期: ${p.date} ${p.time?'| 時間: '+p.time:''}</span><br>
+                            <span class="text-xs text-indigo-600">說明: ${p.category} ${p.reason ? '('+p.reason+')' : ''}</span>
+                        </div>
+                        <div class="flex gap-2">
+                            <button onclick="processRequest(${p.id}, 'approve')" class="bg-emerald-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow">通過</button>
+                            <button onclick="processRequest(${p.id}, 'reject')" class="bg-rose-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow">駁回</button>
+                        </div>
+                    </div>
+                `).join('');
+            }
+        }
+
+        // --- 5. 員工打卡與表單提交 ---
+        function executePunch(type) {
+            const name = document.getElementById('punch-name').value.trim();
+            if (!name) return showToast("⚠️ 請輸入姓名");
+            if (!checkGeoFence()) return showToast("❌ 範圍驗證失敗：您不在打卡點附近");
+
+            const date = new Date().toLocaleDateString('zh-TW');
+            const time = new Date().toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit' });
+            
+            let r = appData.records.find(x => x.name === name && x.date === date);
+            if (!r) {
+                r = { id: Date.now(), name, date, in: null, out: null, note: "" };
+                appData.records.push(r);
+            }
+
+            if (type === 'in' && !r.in) {
+                r.in = time;
+                showToast(`✅ 上班打卡成功 (${time})`);
+            } else if (type === 'out' && !r.out) {
+                r.out = time;
+                showToast(`✅ 下班打卡成功 (${time})`);
+            } else {
+                showToast("ℹ️ 您已經完成該時段打卡");
+            }
+
+            savePersistence();
+            renderAll();
+        }
+
+        function submitRequest(type) {
+            const name = document.getElementById(type + '-name').value.trim();
+            if (!name) return showToast("⚠️ 請輸入姓名");
+
+            const req = {
+                id: Date.now(),
+                name: name,
+                type: type,
+                status: 'pending'
+            };
+
+            if (type === 'leave') {
+                req.date = new Date().toLocaleDateString('zh-TW');
+                req.category = document.getElementById('leave-type').value;
+                req.reason = document.getElementById('leave-note').value.trim();
+            } else if (type === 'missed') {
+                const dateVal = document.getElementById('missed-date').value;
+                req.time = document.getElementById('missed-time').value;
+                if (!dateVal || !req.time) return showToast("⚠️ 請選擇補卡日期與時間");
+                
+                req.date = new Date(dateVal).toLocaleDateString('zh-TW');
+                req.category = document.getElementById('missed-type').value === 'in' ? '補上班' : '補下班';
+                req.reason = document.getElementById('missed-note').value.trim();
+            }
+
+            appData.pending.push(req);
+            savePersistence();
+            renderAll();
+            showToast("✅ 申請已送出至審核區");
+            
+            // 清空表單
+            document.querySelectorAll(`#form-${type} input[type=text], #form-${type} textarea`).forEach(i => i.value = "");
+        }
+
+        // --- 6. 管理者審核與設置 ---
+        function processRequest(id, action) {
+            const idx = appData.pending.findIndex(p => p.id === id);
+            if (idx === -1) return;
+            const req = appData.pending.splice(idx, 1)[0];
+
+            if (action === 'approve') {
+                let r = appData.records.find(x => x.name === req.name && x.date === req.date);
+                if (!r) {
+                    r = { id: Date.now(), name: req.name, date: req.date, in: null, out: null, note: "" };
+                    appData.records.push(r);
+                }
+
+                if (req.type === 'leave') {
+                    r.note = (r.note ? r.note + ' ' : '') + `[准假:${req.category}]`;
+                } else if (req.type === 'missed') {
+                    if (req.category === '補上班') r.in = req.time;
+                    else r.out = req.time;
+                    r.note = (r.note ? r.note + ' ' : '') + `[已補卡]`;
+                }
+                showToast("✅ 已通過審核並寫入紀錄");
+            } else {
+                showToast("ℹ️ 申請已駁回");
+            }
+
+            savePersistence();
+            renderAll();
+        }
+
+        function addLocation() {
+            const name = document.getElementById('loc-name').value;
+            const lat = parseFloat(document.getElementById('loc-lat').value);
+            const lng = parseFloat(document.getElementById('loc-lng').value);
+            const rad = parseFloat(document.getElementById('loc-radius').value);
+            if (!name || isNaN(lat)) return showToast("⚠️ 請點擊地圖選點並輸入名稱");
+            
+            appData.config.locations.push({ name, lat, lng, radius: rad });
+            savePersistence();
+            renderLocationList();
+            refreshMapLayers();
+            showToast("📍 地點已新增");
+        }
+
+        function removeLocation(idx) {
+            appData.config.locations.splice(idx, 1);
+            savePersistence();
+            renderLocationList();
+            refreshMapLayers();
+        }
+
+        function renderLocationList() {
+            const list = document.getElementById('location-list');
+            list.innerHTML = appData.config.locations.map((l, i) => `
+                <div class="flex justify-between p-2 bg-white border rounded text-xs items-center">
+                    <span><b>${l.name}</b> (半徑 ${l.radius}km)</span>
+                    <button onclick="removeLocation(${i})" class="text-red-500 font-bold">刪除</button>
+                </div>
+            `).join('');
+        }
+
+        function updateSettings() {
+            appData.config.title = document.getElementById('new-title').value || "考勤系統";
+            appData.config.adminUser = document.getElementById('new-user').value || "123";
+            appData.config.adminPass = document.getElementById('new-pass').value || "123";
+            savePersistence();
+            applySettings();
+            showToast("💾 設置已保存");
+            toggleSettings();
+        }
+
+        // --- UI 跳轉與輔助 ---
+        function enterAs(role) {
+            document.getElementById('view-login-choice').classList.add('hidden');
+            document.getElementById('view-admin-auth').classList.add('hidden');
+            document.getElementById('view-system').classList.remove('hidden');
+            
+            const isAdmin = (role === 'admin');
+            document.getElementById('panel-admin-review').classList.toggle('hidden', !isAdmin);
+            document.getElementById('admin-settings-btn').classList.toggle('hidden', !isAdmin);
+            document.getElementById('admin-export-btn').classList.toggle('hidden', !isAdmin);
+            
+            if (isAdmin) {
+                document.getElementById('new-title').value = appData.config.title;
+                document.getElementById('new-user').value = appData.config.adminUser;
+                document.getElementById('new-pass').value = appData.config.adminPass;
+                renderLocationList();
+                setTimeout(initOSM, 300); // 延遲載入地圖避免跑版
+            }
+            applySettings();
+            renderAll();
+        }
+
+        function applySettings() {
+            document.title = appData.config.title;
+            document.getElementById('system-title').innerText = appData.config.title;
+            document.getElementById('choice-title').innerText = appData.config.title;
+        }
+
+        function showAdminAuth() { document.getElementById('view-login-choice').classList.add('hidden'); document.getElementById('view-admin-auth').classList.remove('hidden'); }
+        function backToChoice() { document.getElementById('view-admin-auth').classList.add('hidden'); document.getElementById('view-login-choice').classList.remove('hidden'); }
+        function tryAdminLogin() { 
+            if(document.getElementById('auth-username').value === appData.config.adminUser && document.getElementById('auth-password').value === appData.config.adminPass) enterAs('admin'); 
+            else showToast("❌ 帳號密碼錯誤"); 
+        }
+        function logout() { location.reload(); }
+        function showToast(m) { const t = document.getElementById('toast'); document.getElementById('toast-message').innerText = m; t.classList.remove('translate-y-32', 'opacity-0'); setTimeout(() => t.classList.add('translate-y-32', 'opacity-0'), 2500); }
+        function switchTab(t) { ['punch','leave','missed'].forEach(id => { document.getElementById('form-'+id).classList.add('hidden'); document.getElementById('tab-'+id).classList.replace('tab-active', 'text-gray-500'); }); document.getElementById('form-'+t).classList.remove('hidden'); document.getElementById('tab-'+t).classList.replace('text-gray-500', 'tab-active'); }
+        function toggleSettings() { const el = document.getElementById('settings-area'); el.classList.toggle('hidden'); if(!el.classList.contains('hidden') && map) setTimeout(()=>map.invalidateSize(), 100); }
+        function exportToExcel() {
+            const data = appData.records.map(r => ({ "姓名": r.name, "日期": r.date, "上班": r.in||"", "下班": r.out||"", "狀態備註": r.note||"" }));
+            const ws = XLSX.utils.json_to_sheet(data); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "考勤表");
+            XLSX.writeFile(wb, `${appData.config.title}.xlsx`);
+        }
+
+        // --- 啟動 ---
+        loadPersistence();
+        setInterval(monitorTime, 1000);
+        monitorTime();
+    </script>
+</body>
+</html>
